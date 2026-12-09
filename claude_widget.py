@@ -146,13 +146,57 @@ class Model:
         return busy, wait, len(self.sessions) - busy - wait
 
 
+def belowTaskbar(hwnd) -> bool:
+    """True when a taskbar window sits above ours in the z-order."""
+    user32 = ctypes.windll.user32
+    user32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+    user32.GetWindow.restype = wintypes.HWND
+    buf = ctypes.create_unicode_buffer(64)
+    cur = user32.GetWindow(hwnd, 3)                       # GW_HWNDPREV: the window just above
+    for _ in range(200):
+        if not cur:
+            return False
+        user32.GetClassNameW(cur, buf, 64)
+        if buf.value in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            return True
+        cur = user32.GetWindow(cur, 3)
+    return False
+
+
 def keepOnTop(widget: QWidget):
-    """Windows drops a topmost window below the taskbar when the taskbar is clicked: re-assert."""
+    """Windows drops a topmost window below the taskbar when the taskbar or Start is clicked: re-assert."""
     user32 = ctypes.windll.user32
     user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-    user32.SetWindowPos(wintypes.HWND(int(widget.winId())), wintypes.HWND(-1), 0, 0, 0, 0,
-                        0x0001 | 0x0002 | 0x0010)  # NOSIZE | NOMOVE | NOACTIVATE
+    hwnd = wintypes.HWND(int(widget.winId()))
+    flags = 0x0001 | 0x0002 | 0x0010  # NOSIZE | NOMOVE | NOACTIVATE
+    if getattr(widget, 'embedded', False):                # child of the taskbar: just stay on top of its siblings
+        user32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+        user32.GetWindow.restype = wintypes.HWND
+        if user32.GetWindow(hwnd, 3):                     # GW_HWNDPREV: something is above us
+            user32.SetWindowPos(hwnd, wintypes.HWND(0), 0, 0, 0, 0, flags)    # HWND_TOP
+        return
+    if belowTaskbar(hwnd):                                # a plain TOPMOST call is not always enough
+        user32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, flags)   # HWND_NOTOPMOST
+    user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, flags)       # HWND_TOPMOST
+
+
+def trayWindows() -> list:
+    """(hwnd, left, top, right, bottom) of every taskbar window, physical pixels."""
+    user32 = ctypes.windll.user32
+    out = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, buf, 64)
+        if buf.value in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            r = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(r))
+            out.append((int(hwnd), r.left, r.top, r.right, r.bottom))
+        return True
+    user32.EnumWindows(each, 0)
+    return out
 
 
 class Base(QWidget):
@@ -326,6 +370,7 @@ class Panel(Base):
         self.move(x, max(scr.top() + 8, y))
         self.show()
         self.raise_()
+        keepOnTop(self)
 
 
 class AttentionPopup(Base):
@@ -722,6 +767,10 @@ class Strip(Base):
         self.hover = False
         self.press: QPointF | None = None
         self.moved = False
+        self.gx = self.gy = None
+        self.embedded = False
+        self.embedFailed = False
+        self.tray = None
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                             | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setMouseTracking(True)
@@ -757,6 +806,72 @@ class Strip(Base):
         x = max(tx, min(x, tx + tw - self.width()))
         self.move(x, y)
 
+    # ---- embedding: the strip is a CHILD window of the taskbar, so it follows the taskbar's own
+    # z-order (it stays visible when Start opens, exactly like TrafficMonitor). If that fails it falls
+    # back to a plain topmost window.
+    def x(self):
+        return self.gx if self.gx is not None else super().x()
+
+    def y(self):
+        return self.gy if self.gy is not None else super().y()
+
+    def move(self, *a):
+        pt = a[0] if len(a) == 1 else None
+        self.gx, self.gy = (pt.x(), pt.y()) if pt is not None else (a[0], a[1])
+        if self.embedded:
+            self.nativePlace()
+        else:
+            super().move(self.gx, self.gy)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self.embedded and not self.embedFailed:
+            QTimer.singleShot(0, self.embed)
+
+    def trayFor(self):
+        g, dpr = self.scr.geometry(), self.scr.devicePixelRatio()
+        for hwnd, left, top, right, bottom in trayWindows():
+            if abs(left - g.left()) <= 3 and abs(right - (g.left() + g.width() * dpr)) <= 3:
+                return hwnd
+        return None
+
+    def embed(self):
+        try:
+            tb = self.taskbarRect()
+            tray = self.trayFor() if tb else None          # no bottom taskbar: stay a plain window
+            if not tray:
+                self.embedFailed = True
+                return
+            user32 = ctypes.windll.user32
+            user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+            user32.SetParent.argtypes = [wintypes.HWND, wintypes.HWND]
+            hwnd = wintypes.HWND(int(self.winId()))
+            style = user32.GetWindowLongPtrW(hwnd, -16)
+            style = (style & ~0x80000000) | 0x40000000 | 0x10000000    # -WS_POPUP +WS_CHILD +WS_VISIBLE
+            user32.SetWindowLongPtrW(hwnd, -16, style)
+            if not user32.SetParent(hwnd, wintypes.HWND(tray)) and ctypes.get_last_error():
+                raise OSError("SetParent failed")
+            self.tray = tray
+            self.embedded = True
+            self.nativePlace()
+        except Exception:
+            self.embedFailed = True
+            logError(*sys.exc_info())
+
+    def nativePlace(self):
+        tb = self.taskbarRect()
+        if not tb or self.gx is None:
+            return
+        tx, ty = tb[0], tb[1]
+        dpr = self.scr.devicePixelRatio()
+        user32 = ctypes.windll.user32
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 5
+        user32.SetWindowPos(wintypes.HWND(int(self.winId())), wintypes.HWND(0),        # HWND_TOP: above the taskbar's XAML layer
+                            round((self.gx - tx) * dpr), round((self.gy - ty) * dpr),
+                            round(self.width() * dpr), round(self.height() * dpr), 0x0010 | 0x0040)
+
     def saveX(self):
         self.mgr.state.setdefault("x", {})[self.scr.name()] = self.x()
         self.mgr.save()
@@ -772,14 +887,14 @@ class Strip(Base):
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
-            self.press = e.globalPosition()
+            self.press = QPointF(QCursor.pos())
             self.start_x = self.x()
             self.moved = False
 
     def mouseMoveEvent(self, e):
         if self.press is None:
             return
-        dx = e.globalPosition().x() - self.press.x()
+        dx = QCursor.pos().x() - self.press.x()
         if abs(dx) > 5:
             self.moved = True
         if self.moved:
@@ -795,12 +910,14 @@ class Strip(Base):
             self.panel.showAbove(self)
 
     def contextMenuEvent(self, e):
-        m = QMenu(self)
+        m = QMenu()                      # no parent: a child of the taskbar would draw under it
+        m.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        QTimer.singleShot(0, lambda: keepOnTop(m))
         m.addAction("Settings...", self.mgr.openSettings)
         m.addAction("Refresh", lambda: (self.model.read(), self.update()))
         m.addSeparator()
         m.addAction("Exit", QApplication.quit)
-        m.exec(e.globalPos())
+        m.exec(QCursor.pos())
 
     # ---- painting: transparent, taskbar-button look ----
     def refresh(self):
@@ -1176,7 +1293,7 @@ def main():
     anim.start(60)
     top = QTimer()
     top.timeout.connect(lambda: [keepOnTop(st) for st in mgr.each()] if QApplication.activePopupWidget() is None else None)
-    top.start(500)
+    top.start(150)
     if "--where" in args:
         for st in mgr.each():
             print("screen", st.scr.name(), "strip", st.x(), st.y(), st.width(), st.height(), "taskbar", st.taskbarRect())

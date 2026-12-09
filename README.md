@@ -2,7 +2,7 @@
 
 # Claude Taskbar Widget
 
-**A small always-on-top widget that lives inside your Windows taskbar and shows how much of your Claude session and week you have used, and what your Claude Code sessions are doing.**
+**A small widget that lives inside your Windows taskbar and shows how much of your Claude session and week you have used, and what your Claude Code sessions are doing.**
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg?style=flat-square)
@@ -45,7 +45,7 @@ It is meant to **complement** Claude Code, not replace anything: your status lin
 | **"Your turn" popup** | Optional: appears when a session finishes its turn. Off by default. |
 | **Several monitors** | One monitor, a few, or all; each strip remembers its position. |
 | **Your colours** | Any background (also transparent) and any text colour. |
-| **Fits the taskbar** | Centred in the taskbar height, hover highlight like a taskbar button, kept on top even after you click the taskbar. |
+| **Fits the taskbar** | Centred in the taskbar height, hover highlight like a taskbar button. It is a child window of the taskbar itself, so it stays visible when you open Start or click the taskbar. |
 | **Private** | No network, no telemetry, no subprocesses; it only reads local files. See [Privacy](#privacy). |
 
 <p align="center">
@@ -210,6 +210,8 @@ it does, the session list may go quiet until the widget is updated.
 |---|---|
 | The rings show `--` | The status line is not connected (step 5), or you only use the VS Code extension (it does not run the status line), or you are on a plan without limits. Send a message from a CLI session and check that `%USERPROFILE%\.claude-widget\limits.json` appears. |
 | The strip is not visible | On first start it opens on the monitor under your mouse, afterwards on the monitors you chose. Look at your other monitors, or close the widget, delete the `screens` entry from `%USERPROFILE%\.claude-widget\state.json` and start it again with the mouse on the monitor you want. |
+| The widget disappeared after Explorer restarted | Windows recreates the taskbar and the widget goes with the old one. Exit the widget and start it again. |
+| The right-click menu or the card opens behind the taskbar | After you open Start, Windows 11 keeps the taskbar in a higher layer for a moment and the menu can appear under it. Press **Esc**, click an empty area of the desktop, and try again. |
 | It is not inside the taskbar | It is built for a **bottom** taskbar. With another position it sits at the bottom edge of the screen. Drag it, or use **Move strips back to the left**. |
 | The session list is empty | No Claude Code session is open, or a newer Claude Code changed the session files. Open `%USERPROFILE%\.claude\sessions` and check that there are `.json` files. |
 | My status line disappeared | Check the `command` you wrote in step 5 (paths, quotes, and that Python runs). Paste your saved original `statusLine` back to restore it. |
