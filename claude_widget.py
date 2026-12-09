@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import (QCursor, QColor, QFont, QFontMetrics, QFontMetricsF, QGuiApplication, QLinearGradient,
+from PySide6.QtGui import (QImage, QCursor, QColor, QFont, QFontMetrics, QFontMetricsF, QGuiApplication, QLinearGradient,
                          QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QIcon)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QHBoxLayout, QLabel, QMenu,
                              QPushButton, QVBoxLayout, QWidget)
@@ -770,6 +770,7 @@ class Strip(Base):
         self.gx = self.gy = None
         self.embedded = False
         self.embedFailed = False
+        self.dirty = True
         self.tray = None
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                             | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
@@ -856,9 +857,77 @@ class Strip(Base):
             self.tray = tray
             self.embedded = True
             self.nativePlace()
+            self.dirty = True
+            self.pushFrame()
         except Exception:
             self.embedFailed = True
             logError(*sys.exc_info())
+
+    # Qt's own repaint of a translucent window stops reaching the screen once the window is a child of the
+    # taskbar, so an embedded strip pushes its frames itself with UpdateLayeredWindow.
+    def update(self, *a):
+        super().update(*a)
+        self.dirty = True
+
+    def pushFrame(self):
+        if not self.embedded or not self.dirty or not self.isVisible():
+            return
+        self.dirty = False
+        dpr = self.scr.devicePixelRatio()
+        w, h = round(self.width() * dpr), round(self.height() * dpr)
+        img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        img.setDevicePixelRatio(dpr)
+        self.render(img)
+        gdi, user32 = ctypes.windll.gdi32, ctypes.windll.user32
+        for fn, res, args in (
+                (gdi.CreateCompatibleDC, wintypes.HDC, [wintypes.HDC]),
+                (gdi.CreateDIBSection, wintypes.HBITMAP, [wintypes.HDC, ctypes.c_void_p, ctypes.c_uint,
+                                                          ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]),
+                (gdi.SelectObject, wintypes.HGDIOBJ, [wintypes.HDC, wintypes.HGDIOBJ]),
+                (gdi.DeleteObject, wintypes.BOOL, [wintypes.HGDIOBJ]),
+                (gdi.DeleteDC, wintypes.BOOL, [wintypes.HDC]),
+                (user32.GetDC, wintypes.HDC, [wintypes.HWND]),
+                (user32.ReleaseDC, ctypes.c_int, [wintypes.HWND, wintypes.HDC]),
+                (user32.UpdateLayeredWindow, wintypes.BOOL, [wintypes.HWND, wintypes.HDC, ctypes.c_void_p, ctypes.c_void_p,
+                                                             wintypes.HDC, ctypes.c_void_p, wintypes.DWORD,
+                                                             ctypes.c_void_p, wintypes.DWORD])):
+            fn.restype, fn.argtypes = res, args
+
+        class BitmapInfo(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("width", ctypes.c_long), ("height", ctypes.c_long),
+                        ("planes", wintypes.WORD), ("bits", wintypes.WORD), ("compression", wintypes.DWORD),
+                        ("imageSize", wintypes.DWORD), ("xppm", ctypes.c_long), ("yppm", ctypes.c_long),
+                        ("used", wintypes.DWORD), ("important", wintypes.DWORD)]
+
+        class Blend(ctypes.Structure):
+            _fields_ = [("op", ctypes.c_ubyte), ("flags", ctypes.c_ubyte), ("alpha", ctypes.c_ubyte), ("format", ctypes.c_ubyte)]
+
+        class Pt(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        class Sz(ctypes.Structure):
+            _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+        hwnd = wintypes.HWND(int(self.winId()))
+        screen = user32.GetDC(None)
+        mem = gdi.CreateCompatibleDC(screen)
+        bmi = BitmapInfo(ctypes.sizeof(BitmapInfo), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)    # top-down 32-bit
+        bits = ctypes.c_void_p()
+        bmp = gdi.CreateDIBSection(mem, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        try:
+            data = img.constBits()
+            raw = data.asstring(w * h * 4) if hasattr(data, 'asstring') else bytes(data)    # PyQt voidptr / PySide memoryview
+            ctypes.memmove(bits, raw, w * h * 4)
+            old = gdi.SelectObject(mem, bmp)
+            size, src, blend = Sz(w, h), Pt(0, 0), Blend(0, 0, 255, 1)        # AC_SRC_OVER, 255, AC_SRC_ALPHA
+            user32.UpdateLayeredWindow(hwnd, screen, None, ctypes.byref(size), mem, ctypes.byref(src), 0,
+                                       ctypes.byref(blend), 2)                # ULW_ALPHA
+            gdi.SelectObject(mem, old)
+        finally:
+            gdi.DeleteObject(bmp)
+            gdi.DeleteDC(mem)
+            user32.ReleaseDC(None, screen)
 
     def nativePlace(self):
         tb = self.taskbarRect()
@@ -1294,6 +1363,9 @@ def main():
     top = QTimer()
     top.timeout.connect(lambda: [keepOnTop(st) for st in mgr.each()] if QApplication.activePopupWidget() is None else None)
     top.start(150)
+    frames = QTimer()
+    frames.timeout.connect(lambda: [st.pushFrame() for st in mgr.each()])
+    frames.start(40)
     if "--where" in args:
         for st in mgr.each():
             print("screen", st.scr.name(), "strip", st.x(), st.y(), st.width(), st.height(), "taskbar", st.taskbarRect())
