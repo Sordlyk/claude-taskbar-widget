@@ -1,0 +1,2 @@
+# PySide6 is LGPL-3.0 (Qt for Python), so this MIT-licensed app can depend on it freely.
+PySide6-Essentials>=6.6
