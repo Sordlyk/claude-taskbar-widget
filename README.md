@@ -46,12 +46,11 @@ It is meant to **complement** Claude Code, not replace anything: your status lin
 | **Several monitors** | One monitor, a few, or all; each strip remembers its position, and **Lock position** keeps it from being moved by accident. |
 | **Your colours** | Any background (also transparent) and any text colour. |
 | **Fits the taskbar** | Centred in the taskbar height, hover highlight like a taskbar button. It is a child window of the taskbar itself, so it stays visible when you open Start or click the taskbar, and it hides while a full-screen window (a VM, a game, a video) covers that monitor. |
-| **Private** | No network, no telemetry, no subprocesses; it only reads local files. See [Privacy](#privacy). |
+| **Private** | No telemetry, no subprocesses; it reads local files. Network only if you turn on the optional usage fetch (off by default). See [Privacy](#privacy). |
 
 <p align="center">
   <img src="docs/popup-attention.png" alt="Attention popup" width="250" valign="top">
   <img src="docs/popup-finished.png" alt="Your-turn popup" width="250" valign="top">
-  <img src="docs/settings.png" alt="Settings window" width="250" valign="top">
 </p>
 
 ## Quick start
@@ -157,6 +156,8 @@ Right-click the strip, **Settings**, tick **Start with Windows**.
 
 Every change applies and is saved at once.
 
+<p align="center"><img src="docs/settings.png" alt="Settings window" width="300"></p>
+
 | Setting | Meaning |
 |---|---|
 | **Monitors** | One monitor, several, or all. The last one cannot be unticked. |
@@ -164,6 +165,7 @@ Every change applies and is saved at once.
 | **Popup when Claude needs me** | On by default. Permission requests, questions with choices, dialogs. |
 | **Popup when Claude finishes** | Off by default. Fires at the end of **every** turn, including a plain-text question. |
 | **Stays for** | How long each popup stays, or until you click it. |
+| **Fetch usage from Anthropic** | Off by default. Asks Anthropic for the limits every 3 minutes instead of waiting for the status line. See [the option](#optional-ask-anthropic-directly-off-by-default) before using it. |
 | **Start with Windows** | Adds or removes the startup entry. |
 | **Lock position** | Stops the strip from being dragged by accident. Same option as in the right-click menu: change one and the other follows. |
 | **Move strips back to the left** | Puts each strip at the left edge of its monitor. |
@@ -184,21 +186,32 @@ Every change applies and is saved at once.
 * **Popups**: a session that becomes `waiting` triggers the attention popup; `busy` to `idle` triggers the "your
   turn" popup.
 
-### Why does it not ask Anthropic for the numbers directly?
+### Optional: ask Anthropic directly (off by default)
 
-Some tools call an undocumented Anthropic endpoint with the OAuth token Claude Code stores on your
-computer. This widget deliberately does **not**. Anthropic's
-[legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) restricts how
-subscription OAuth credentials may be used outside Claude Code, and the endpoint can change or be blocked at any
-time, so it is not something to ship to other people's accounts. The status line is the supported route.
+By default the numbers come only from your status line, as described above. **Settings → Usage data → Fetch usage
+from Anthropic** switches on a second source: the widget reads the OAuth login Claude Code keeps in
+`~/.claude/.credentials.json` and asks Anthropic's usage endpoint every 3 minutes. Use it if you do not want to touch
+your status line, or if you use Claude where there is no local status line (for example only in the cloud): the rings
+then stay current.
+
+Read this before you turn it on:
+
+* **It is not an officially supported use.** Anthropic's
+  [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) restricts how subscription OAuth
+  credentials may be used outside Claude Code, and the endpoint is undocumented, so it can change or be blocked at any
+  time. Turning it on is your decision and your risk; the widget never does it by itself.
+* The token is read from disk at every call, kept only in memory and sent only to `api.anthropic.com`. It is never
+  written, refreshed or logged. If it has expired the call is skipped (Claude Code renews it when it runs).
+* On any failure (no network, expired token, error from the server) the widget keeps showing `limits.json`.
+* Switch it off again and the widget makes no network request at all.
 
 ## Privacy
 
 | | |
 |---|---|
-| **Reads** | `~/.claude/sessions/*.json` (only the state fields: status, folder, session name, what it waits for) and `~/.claude-widget/limits.json`. It does not open your conversation transcripts. |
+| **Reads** | `~/.claude/sessions/*.json` (only the state fields: status, folder, session name, what it waits for) and `~/.claude-widget/limits.json`. With the optional usage fetch on, also the token in `~/.claude/.credentials.json`. It does not open your conversation transcripts. |
 | **Writes** | `~/.claude-widget/` only: `state.json` (your settings), `limits.json`, `error.log`, two small generated icons. |
-| **Network** | **None.** No telemetry, no requests, no subprocesses. |
+| **Network** | **None by default.** No telemetry, no subprocesses. Only if you tick **Fetch usage from Anthropic** (off by default) it makes one request every 3 minutes to `api.anthropic.com`, sending your Claude Code login token. See [the option](#optional-ask-anthropic-directly-off-by-default). |
 | **Registry** | Only if you tick **Start with Windows**: one value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. |
 | **Your files** | It never edits `settings.json`; the status line change in step 5 is yours to make. |
 
@@ -209,7 +222,7 @@ it does, the session list may go quiet until the widget is updated.
 
 | Symptom | Cause and fix |
 |---|---|
-| The rings show `--` | The status line is not connected (step 5), or you only use the VS Code extension (it does not run the status line), or you are on a plan without limits. Send a message from a CLI session and check that `%USERPROFILE%\.claude-widget\limits.json` appears. |
+| The rings show `--` | The status line is not connected (step 5; or use the [optional usage fetch](#optional-ask-anthropic-directly-off-by-default)), or you only use the VS Code extension (it does not run the status line), or you are on a plan without limits. Send a message from a CLI session and check that `%USERPROFILE%\.claude-widget\limits.json` appears. |
 | The strip is not visible | On first start it opens on the monitor under your mouse, afterwards on the monitors you chose. Look at your other monitors, or close the widget, delete the `screens` entry from `%USERPROFILE%\.claude-widget\state.json` and start it again with the mouse on the monitor you want. |
 | The widget disappeared after Explorer restarted | Windows recreates the taskbar and the widget goes with the old one. Exit the widget and start it again. |
 | The right-click menu opens behind the taskbar | Known minor issue: right after you use Start, Windows 11 can draw the menu under the taskbar. The widget itself is not affected. |

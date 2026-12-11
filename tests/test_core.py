@@ -84,3 +84,56 @@ def test_status_line_wrapper_keeps_your_status_line(tmp_path, monkeypatch, capsy
     feed.main(["--then", f'"{sys.executable}" "{mine}"'])
     assert capsys.readouterr().out.strip() == "MY-LINE got-json"       # your line, untouched
     assert (tmp_path / "limits.json").exists()                          # and the widget still gets its data
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def read(self):
+        return json.dumps(self.body).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def probeSetup(tmp_path, monkeypatch, expires_in=3600, body=None):
+    creds = tmp_path / "creds.json"
+    creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "tok", "expiresAt": (time.time() + expires_in) * 1000}}),
+                     encoding="utf-8")
+    monkeypatch.setattr(cw, "CREDS", creds)
+    seen = {}
+
+    def fake(req, timeout=0):
+        seen["url"] = req.full_url
+        seen["auth"] = req.get_header("Authorization")
+        return FakeResponse(body or {"five_hour": {"utilization": 40.5, "resets_at": "2030-01-01T10:00:00+00:00"},
+                                     "seven_day": {"utilization_precise": 12.25, "resets_at": "2030-01-05T10:00:00+00:00"}})
+    monkeypatch.setattr(cw.urllib.request, "urlopen", fake)
+    return seen
+
+
+def test_probe_writes_limits_in_status_line_format(tmp_path, monkeypatch):
+    seen = probeSetup(tmp_path, monkeypatch)
+    target = tmp_path / "limits.json"
+    cw.UsageProbe(target, lambda: True).once()
+    rl = json.loads(target.read_text(encoding="utf-8"))["rate_limits"]
+    assert rl["five_hour"]["used_percentage"] == 40.5 and rl["seven_day"]["used_percentage"] == 12.25
+    assert rl["five_hour"]["resets_at"] > time.time()
+    assert seen["url"].startswith("https://api.anthropic.com/") and seen["auth"] == "Bearer tok"
+
+
+def test_probe_skips_expired_token(tmp_path, monkeypatch):
+    seen = probeSetup(tmp_path, monkeypatch, expires_in=-10)
+    target = tmp_path / "limits.json"
+    cw.UsageProbe(target, lambda: True).once()
+    assert not target.exists() and "url" not in seen      # nothing sent, nothing written
+
+
+def test_probe_is_off_by_default():
+    mgr = cw.Manager.__new__(cw.Manager)
+    mgr.state = {}
+    assert mgr.oauthOn() is False

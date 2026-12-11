@@ -1,8 +1,9 @@
 """Claude Taskbar Widget: session / weekly usage rings and Claude Code sessions, docked in the taskbar.
 
-Reads only local files, no network, no subprocess:
+Reads only local files, no subprocess:
   ~/.claude-widget/limits.json   written by statusline_feed.py (the status line's rate_limits)
   ~/.claude/sessions/<pid>.json  written by Claude Code (status busy/idle/waiting, cwd, name)
+The only network use is the optional "Fetch usage from Anthropic" setting (UsageProbe), OFF by default.
 
 Flags: --where (print where the strips would go, then exit)  --test <dir> (read fake data from <dir>)
 """
@@ -14,7 +15,11 @@ from ctypes import wintypes
 import json
 import math
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
@@ -85,6 +90,78 @@ def pace(used: float, resets: float, length: int, now: float):
         return f"At this pace: full in {fmtDelta(full_in)}", RED
     return "On pace", DIM
 
+
+
+CREDS = HOME / ".claude" / ".credentials.json"
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+PROBE_EVERY = 180   # seconds between checks
+
+
+class UsageProbe(threading.Thread):
+    """OPTIONAL, off by default: asks Anthropic for the plan usage and writes it into limits.json
+    (same format as the status line, so the rest of the widget does not change).
+
+    Works when Claude Code is not running here (for example when you only use Claude in the cloud).
+    The Claude Code OAuth token is read from disk at every call, kept only in memory, sent only to
+    api.anthropic.com, never refreshed or logged; if it is expired the call is skipped (Claude Code
+    renews it when it runs). The endpoint is not documented and may change: on any failure the widget
+    keeps showing limits.json.
+    """
+
+    def __init__(self, target: Path, enabled):
+        super().__init__(daemon=True)
+        self.target, self.enabled = target, enabled
+        self.wait = PROBE_EVERY
+        self.kick = threading.Event()      # set when the option is switched on: check now
+
+    @staticmethod
+    def epoch(iso: str) -> float:
+        return datetime.fromisoformat(iso).timestamp()
+
+    def fetch(self) -> dict | None:
+        o = json.loads(CREDS.read_text(encoding="utf-8")).get("claudeAiOauth") or {}
+        tok = o.get("accessToken")
+        if not tok or float(o.get("expiresAt", 0)) / 1000 < time.time():
+            return None
+        req = urllib.request.Request(USAGE_URL, headers={
+            "Authorization": "Bearer " + tok, "anthropic-beta": "oauth-2025-04-20",
+            "User-Agent": "claude-taskbar-widget", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        out = {}
+        for key in ("five_hour", "seven_day"):
+            w = d.get(key)
+            if w and w.get("resets_at") is not None:
+                used = w.get("utilization_precise", w.get("utilization"))
+                if used is not None:
+                    out[key] = {"used_percentage": float(used), "resets_at": self.epoch(w["resets_at"])}
+        return out or None
+
+    def once(self):
+        rl = self.fetch()
+        if rl:
+            tmp = self.target.with_suffix(".tmp")
+            self.target.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps({"rate_limits": rl}), encoding="utf-8")
+            os.replace(tmp, self.target)
+        self.wait = PROBE_EVERY
+
+    def run(self):
+        while True:
+            try:
+                if self.enabled():
+                    self.once()
+            except urllib.error.HTTPError as e:   # 429 etc.: honour Retry-After, otherwise back off
+                try:
+                    self.wait = max(PROBE_EVERY, int(e.headers.get("Retry-After", 0)))
+                except (TypeError, ValueError):
+                    self.wait = min(self.wait * 2, 900)
+                logError(type(e), f"usage probe HTTP {e.code}", None)
+            except Exception as e:   # network down, bad JSON, missing file...
+                self.wait = min(max(self.wait, 60) * 2, 900)
+                logError(type(e), f"usage probe: {e}", None)
+            self.kick.wait(self.wait)
+            self.kick.clear()
 
 
 class Model:
@@ -677,6 +754,12 @@ class SettingsWindow(QWidget):
         lay.addLayout(self.durationRow("Stays for", DUR_DONE, mgr.doneSecs(), mgr.setDoneSecs))
         lay.addWidget(self.hint("Every time a session ends its turn, including plain-text questions."))
 
+        # --- usage data
+        lay.addWidget(self.section("USAGE DATA"))
+        lay.addWidget(self.check("Fetch usage from Anthropic (every 3 min)", mgr.oauthOn(), mgr.setOauth))
+        lay.addWidget(self.hint("Uses your Claude Code login to ask Anthropic directly. Not an officially supported "
+                                "use: read the README before turning it on."))
+
         # --- startup
         lay.addWidget(self.section("STARTUP"))
         lay.addWidget(self.check("Start with Windows", startupEnabled(), self.onStartup))
@@ -693,6 +776,7 @@ class SettingsWindow(QWidget):
         row.addStretch()
         lay.addLayout(row)
         self.adjustSize()
+        self.setMinimumHeight(lay.totalHeightForWidth(self.width()))      # wrapped hints need their full height
         scr = (QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()).geometry()
         self.move(scr.center().x() - self.width() // 2, scr.center().y() - self.height() // 2)
 
@@ -1275,6 +1359,16 @@ class Manager:
         if c.isValid():
             self.setBackground(c)
 
+    def oauthOn(self) -> bool:
+        return bool(self.state.get("oauth", False))          # off by default: opt-in
+
+    def setOauth(self, on: bool):
+        self.state["oauth"] = bool(on)
+        self.save()
+        probe = getattr(self, "probe", None)
+        if on and probe is not None:
+            probe.kick.set()                                  # first check now, not in 3 minutes
+
     def locked(self) -> bool:
         return bool(self.state.get("locked", False))
 
@@ -1465,6 +1559,9 @@ def main():
     panel = Panel(model)
     mgr = Manager(model, panel)
     mgr.apply()
+    if base is None:                       # --test reads fake data: no network, no writes to the real file
+        mgr.probe = UsageProbe(LIMITS, mgr.oauthOn)
+        mgr.probe.start()
 
     tick = mgr.tick
     timer = QTimer()

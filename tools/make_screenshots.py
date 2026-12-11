@@ -94,4 +94,5 @@ generic = iter(("Monitor 1   (1920 x 1080)", "Monitor 2   (2560 x 1440)", "Monit
 for box in settings.findChildren(QCheckBox):
     if "(" in box.text() and " x " in box.text():
         box.setText(next(generic))
+save(settings.grab(), "settings.png")
 print("docs/ updated")
