@@ -45,7 +45,7 @@ It is meant to **complement** Claude Code, not replace anything: your status lin
 | **"Your turn" popup** | Optional: appears when a session finishes its turn. Off by default. |
 | **Several monitors** | One monitor, a few, or all; each strip remembers its position. |
 | **Your colours** | Any background (also transparent) and any text colour. |
-| **Fits the taskbar** | Centred in the taskbar height, hover highlight like a taskbar button. It is a child window of the taskbar itself, so it stays visible when you open Start or click the taskbar. |
+| **Fits the taskbar** | Centred in the taskbar height, hover highlight like a taskbar button. It is a child window of the taskbar itself, so it stays visible when you open Start or click the taskbar, and it hides while a full-screen window (a VM, a game, a video) covers that monitor. |
 | **Private** | No network, no telemetry, no subprocesses; it only reads local files. See [Privacy](#privacy). |
 
 <p align="center">

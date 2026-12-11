@@ -342,13 +342,35 @@ class Panel(Base):
 
     def __init__(self, model):
         super().__init__(model)
-        self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        # Not a Qt Popup: a popup grabs the mouse and the taskbar stays unusable until you click elsewhere.
+        # A plain tool window is closed by watching the mouse instead (checkOutside).
+        self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.NoDropShadowWindowHint | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                            | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFixedSize(self.W, self.H)
         self.closed_at = 0.0
+        self.armed = False
+        self.watch = QTimer(self)
+        self.watch.setInterval(30)
+        self.watch.timeout.connect(self.checkOutside)
+
+    def showEvent(self, e):
+        self.armed = False                      # wait until the mouse button that opened us is released
+        self.watch.start()
+        super().showEvent(e)
 
     def hideEvent(self, e):
+        self.watch.stop()
         self.closed_at = time.time()
         super().hideEvent(e)
+
+    def checkOutside(self):
+        user32 = ctypes.windll.user32
+        down = any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02, 0x04))    # left, right, middle
+        if not down:
+            self.armed = True
+        elif self.armed and not self.geometry().contains(QCursor.pos()):
+            self.hide()                          # clicked outside: close, the click itself goes on to what is under it
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -385,7 +407,7 @@ class AttentionPopup(Base):
         self.kind = kind
         self.rows: list[dict] = []
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
-                            | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+                            | Qt.WindowType.Tool | Qt.WindowType.NoDropShadowWindowHint | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.timer = QTimer(self)
@@ -770,10 +792,13 @@ class Strip(Base):
         self.gx = self.gy = None
         self.embedded = False
         self.embedFailed = False
+        self.selected = True
         self.dirty = True
         self.tray = None
+        self.lastPush = 0.0
+        self.fullscreenHidden = False
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
-                            | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+                            | Qt.WindowType.Tool | Qt.WindowType.NoDropShadowWindowHint | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(336, self.H)
@@ -829,6 +854,15 @@ class Strip(Base):
         if not self.embedded and not self.embedFailed:
             QTimer.singleShot(0, self.embed)
 
+    def setSelected(self, on: bool):
+        self.selected = on
+        if self.embedded:
+            ctypes.windll.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            ctypes.windll.user32.ShowWindow(wintypes.HWND(int(self.winId())), 8 if on and not self.fullscreenHidden else 0)
+        else:                                  # fallback window (not inside the taskbar)
+            self.setVisible(on)
+        self.dirty = True
+
     def trayFor(self):
         g, dpr = self.scr.geometry(), self.scr.devicePixelRatio()
         for hwnd, left, top, right, bottom in trayWindows():
@@ -842,6 +876,8 @@ class Strip(Base):
             tray = self.trayFor() if tb else None          # no bottom taskbar: stay a plain window
             if not tray:
                 self.embedFailed = True
+                if not self.selected:
+                    self.hide()
                 return
             user32 = ctypes.windll.user32
             user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -858,6 +894,9 @@ class Strip(Base):
             self.embedded = True
             self.nativePlace()
             self.dirty = True
+            if not self.selected:
+                user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+                user32.ShowWindow(hwnd, 0)
             self.pushFrame()
         except Exception:
             self.embedFailed = True
@@ -870,9 +909,12 @@ class Strip(Base):
         self.dirty = True
 
     def pushFrame(self):
-        if not self.embedded or not self.dirty or not self.isVisible():
+        if not self.embedded or not self.selected or self.fullscreenHidden or not self.isVisible():
             return
+        if not self.dirty and time.time() - self.lastPush < 1.0:      # Windows redraws the taskbar and wipes the
+            return                                                     # layered surface: resend at least once a second
         self.dirty = False
+        self.lastPush = time.time()
         dpr = self.scr.devicePixelRatio()
         w, h = round(self.width() * dpr), round(self.height() * dpr)
         img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
@@ -921,13 +963,52 @@ class Strip(Base):
             ctypes.memmove(bits, raw, w * h * 4)
             old = gdi.SelectObject(mem, bmp)
             size, src, blend = Sz(w, h), Pt(0, 0), Blend(0, 0, 255, 1)        # AC_SRC_OVER, 255, AC_SRC_ALPHA
-            user32.UpdateLayeredWindow(hwnd, screen, None, ctypes.byref(size), mem, ctypes.byref(src), 0,
-                                       ctypes.byref(blend), 2)                # ULW_ALPHA
+            ok = user32.UpdateLayeredWindow(hwnd, screen, None, ctypes.byref(size), mem, ctypes.byref(src), 0,
+                                            ctypes.byref(blend), 2)           # ULW_ALPHA
+            self.ulwResult = (ok, ctypes.GetLastError() if not ok else 0)
             gdi.SelectObject(mem, old)
         finally:
             gdi.DeleteObject(bmp)
             gdi.DeleteDC(mem)
             user32.ReleaseDC(None, screen)
+
+    def foregroundWindow(self):
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        return user32.GetForegroundWindow()
+
+    def coveredByFullscreen(self) -> bool:
+        """True when the foreground window of another program covers this whole monitor (a game, a VM...)."""
+        user32 = ctypes.windll.user32
+        fg = self.foregroundWindow()
+        if not fg:
+            return False
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(fg, buf, 64)
+        if buf.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow"):
+            return False
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return False
+        r = wintypes.RECT()
+        user32.GetWindowRect(fg, ctypes.byref(r))
+        g, dpr = self.scr.geometry(), self.scr.devicePixelRatio()
+        left, top = g.left(), g.top()
+        right, bottom = left + g.width() * dpr, top + g.height() * dpr
+        return r.left <= left + 2 and r.top <= top + 2 and r.right >= right - 2 and r.bottom >= bottom - 2
+
+    def checkFullscreen(self):
+        """Hide the strip while a full-screen window covers its monitor, show it again afterwards."""
+        if not self.embedded:
+            return
+        covered = self.coveredByFullscreen()
+        if covered != self.fullscreenHidden:
+            self.fullscreenHidden = covered
+            user32 = ctypes.windll.user32
+            user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.ShowWindow(wintypes.HWND(int(self.winId())), 0 if covered or not self.selected else 8)    # SW_HIDE / SW_SHOWNA
+            self.dirty = True
 
     def nativePlace(self):
         tb = self.taskbarRect()
@@ -975,7 +1056,9 @@ class Strip(Base):
         self.press = None
         if self.moved:
             self.saveX()
-        elif time.time() - self.panel.closed_at > 0.25:   # the click that closed the popup must not reopen it
+        elif self.panel.isVisible():
+            self.panel.hide()
+        elif time.time() - self.panel.closed_at > 0.25:   # the click that closed the panel must not reopen it
             self.panel.showAbove(self)
 
     def contextMenuEvent(self, e):
@@ -1116,7 +1199,7 @@ class Manager:
     def __init__(self, model, panel):
         self.model, self.panel = model, panel
         self.state = self.load()
-        self.strips: dict[str, Strip] = {}
+        self.pool: dict[str, Strip] = {}      # one strip per monitor, created once at start-up
         self.popups: dict[str, AttentionPopup] = {}
         self.donePopups: dict[str, AttentionPopup] = {}
         self.prevStatus = None
@@ -1304,16 +1387,25 @@ class Manager:
             self.setScreens(cur)
 
     def apply(self):
+        """A strip window created while the widget is running does not show up, one created at start-up does:
+        so every monitor gets its strip at start and the selection only shows or hides it."""
         want = {sc.name(): sc for sc in self.wanted()}
-        for name in list(self.strips):
-            if name not in want:
-                self.strips.pop(name).close()
-        for name, sc in want.items():
-            if name not in self.strips:
+        for sc in QGuiApplication.screens():
+            st = self.pool.get(sc.name())
+            if st is None:
                 st = Strip(self.model, self.panel, self, sc)
-                self.strips[name] = st
+                st.selected = sc.name() in want
+                self.pool[sc.name()] = st
                 st.refresh()
                 st.show()
+            else:
+                st.setSelected(sc.name() in want)
+        for name in [n for n in self.pool if n not in {sc.name() for sc in QGuiApplication.screens()}]:
+            self.pool.pop(name).close()               # monitor unplugged
+
+    @property
+    def strips(self) -> dict:
+        return {n: st for n, st in self.pool.items() if st.selected}
 
     def each(self):
         return list(self.strips.values())
@@ -1366,6 +1458,9 @@ def main():
     frames = QTimer()
     frames.timeout.connect(lambda: [st.pushFrame() for st in mgr.each()])
     frames.start(40)
+    cover = QTimer()
+    cover.timeout.connect(lambda: [st.checkFullscreen() for st in mgr.each()])
+    cover.start(500)
     if "--where" in args:
         for st in mgr.each():
             print("screen", st.scr.name(), "strip", st.x(), st.y(), st.width(), st.height(), "taskbar", st.taskbarRect())
