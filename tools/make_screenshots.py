@@ -12,7 +12,8 @@ os.environ["QT_QPA_PLATFORM"] = "windows"
 os.environ["QT_ENABLE_HIGHDPI_SCALING"] = "0"   # 1:1 pixels, whatever the display scaling
 
 import claude_widget as cw  # noqa: E402
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPixmap  # noqa: E402
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 app = QApplication(sys.argv)
@@ -60,15 +61,31 @@ def save(pixmap, name, background=None):
     pixmap.save(str(ROOT / "docs" / name))
 
 
-img = strip.grab()
-save(img.scaled(img.width() * 3, img.height() * 3), "strip.png", "#1f2124")
-save(panel.grab(), "panel.png", "#0e0f11")
+# strip: repainted (not upscaled) at 4x so text and rings stay sharp, on a transparent image with a dark
+# rounded background of its own, so the corners are transparent
+SCALE = 4
+mgr.state["bg"] = "#1f2124"
+
+
+def saveHd(widget, name):
+    img = QImage(widget.width() * SCALE, widget.height() * SCALE, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(0)                                  # transparent: the rounded corners stay see-through
+    q = QPainter(img)
+    q.scale(SCALE, SCALE)
+    widget.render(q, QPoint())
+    q.end()
+    img.save(str(ROOT / "docs" / name))
+
+
+saveHd(strip, "strip.png")
+mgr.state.pop("bg")
+saveHd(panel, "panel.png")
 pop = cw.AttentionPopup(model, mgr, "attention")
 pop.present(strip, [r for r in model.sessions if r["status"] == "waiting"], 0)
-save(pop.grab(), "popup-attention.png", "#0e0f11")
+saveHd(pop, "popup-attention.png")
 done = cw.AttentionPopup(model, mgr, "done")
 done.present(strip, [r for r in model.sessions if r["status"] == "idle"][:2], 0)
-save(done.grab(), "popup-finished.png", "#0e0f11")
+saveHd(done, "popup-finished.png")
 settings = cw.SettingsWindow(mgr)
 settings.show()
 # generic monitor names in the picture: do not publish the hardware of the machine it was made on
@@ -77,5 +94,4 @@ generic = iter(("Monitor 1   (1920 x 1080)", "Monitor 2   (2560 x 1440)", "Monit
 for box in settings.findChildren(QCheckBox):
     if "(" in box.text() and " x " in box.text():
         box.setText(next(generic))
-save(settings.grab(), "settings.png")
 print("docs/ updated")
