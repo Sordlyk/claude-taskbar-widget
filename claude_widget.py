@@ -683,10 +683,13 @@ class SettingsWindow(QWidget):
 
         # --- position
         lay.addWidget(self.section("POSITION"))
+        self.lockBox = self.check("Lock position", mgr.locked(), mgr.setLocked)
+        lay.addWidget(self.lockBox)
         row = QHBoxLayout()
-        reset = QPushButton("Move strips back to the left")
-        reset.clicked.connect(mgr.resetPositions)
-        row.addWidget(reset)
+        self.reset = QPushButton("Move strips back to the left")
+        self.reset.setEnabled(not mgr.locked())
+        self.reset.clicked.connect(mgr.resetPositions)
+        row.addWidget(self.reset)
         row.addStretch()
         lay.addLayout(row)
         self.adjustSize()
@@ -732,6 +735,13 @@ class SettingsWindow(QWidget):
             setStartup(on)
         except OSError as e:
             logError(type(e), f"startup: {e}", None)
+
+    def syncLock(self):
+        on = self.mgr.locked()
+        self.lockBox.blockSignals(True)
+        self.lockBox.setChecked(on)
+        self.lockBox.blockSignals(False)
+        self.reset.setEnabled(not on)
 
     def onAll(self, on):
         mgr = self.mgr
@@ -1042,7 +1052,7 @@ class Strip(Base):
             self.moved = False
 
     def mouseMoveEvent(self, e):
-        if self.press is None:
+        if self.press is None or self.mgr.locked():
             return
         dx = QCursor.pos().x() - self.press.x()
         if abs(dx) > 5:
@@ -1067,6 +1077,10 @@ class Strip(Base):
         QTimer.singleShot(0, lambda: keepOnTop(m))
         m.addAction("Settings...", self.mgr.openSettings)
         m.addAction("Refresh", lambda: (self.model.read(), self.update()))
+        lock = m.addAction("Lock position")
+        lock.setCheckable(True)
+        lock.setChecked(self.mgr.locked())
+        lock.toggled.connect(self.mgr.setLocked)
         m.addSeparator()
         m.addAction("Exit", QApplication.quit)
         m.exec(QCursor.pos())
@@ -1260,6 +1274,19 @@ class Manager:
                                   QColorDialog.ColorDialogOption.ShowAlphaChannel)
         if c.isValid():
             self.setBackground(c)
+
+    def locked(self) -> bool:
+        return bool(self.state.get("locked", False))
+
+    def setLocked(self, on: bool):
+        on = bool(on)
+        if on == self.locked():
+            return
+        self.state["locked"] = on
+        self.save()
+        win = getattr(self, "settings", None)       # keep the Settings checkbox in step with the menu
+        if win is not None:
+            win.syncLock()
 
     def popupOn(self) -> bool:
         return bool(self.state.get("popup", True))

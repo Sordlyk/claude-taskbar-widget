@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
+from PySide6.QtCore import QPointF  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QMenu  # noqa: E402
 
@@ -90,6 +91,24 @@ def test_settings_window_applies_changes(env):
     assert mgr.popupSecs() == 15
     w.clearColour()
     assert "bg" not in mgr.state
+
+
+def test_lock_position_same_in_menu_and_settings(env):
+    mgr, _ = env
+    mgr.settings = w = cw.SettingsWindow(mgr)
+    box = next(b for b in w.findChildren(QCheckBox) if b.text() == "Lock position")
+    assert not box.isChecked() and w.reset.isEnabled()
+    mgr.setLocked(True)                      # as the right-click menu does
+    assert box.isChecked() and not w.reset.isEnabled()
+    box.setChecked(False)                    # as the Settings window does
+    assert mgr.locked() is False and w.reset.isEnabled()
+    mgr.setLocked(True)
+    st = next(iter(mgr.each()))
+    x0 = st.x()
+    st.press = QPointF(0, 0)
+    st.start_x = x0
+    st.mouseMoveEvent(None)
+    assert st.x() == x0 and not st.moved
 
 
 def test_strip_and_panel_paint(env):
