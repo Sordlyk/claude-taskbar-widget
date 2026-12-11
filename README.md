@@ -9,7 +9,7 @@
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%C2%B7%2011-0078d4.svg?style=flat-square)
 ![Qt: PySide6](https://img.shields.io/badge/Qt-PySide6-41cd52.svg?style=flat-square)
 
-<img src="docs/strip.png" alt="The strip, docked in the taskbar" width="520">
+<img src="docs/strip.png" alt="The strip, docked in the taskbar" width="460">
 
 </div>
 
@@ -43,15 +43,15 @@ It is meant to **complement** Claude Code, not replace anything: your status lin
 | **Session list** | Working (amber, breathing dot), waiting for you (red), idle (grey), with how long each has been in that state. |
 | **Attention popup** | Appears by itself above the strip when a session needs you. On by default. |
 | **"Your turn" popup** | Optional: appears when a session finishes its turn. Off by default. |
-| **Several monitors** | One monitor, a few, or all; each strip remembers its position. |
+| **Several monitors** | One monitor, a few, or all; each strip remembers its position, and **Lock position** keeps it from being moved by accident. |
 | **Your colours** | Any background (also transparent) and any text colour. |
 | **Fits the taskbar** | Centred in the taskbar height, hover highlight like a taskbar button. It is a child window of the taskbar itself, so it stays visible when you open Start or click the taskbar, and it hides while a full-screen window (a VM, a game, a video) covers that monitor. |
 | **Private** | No network, no telemetry, no subprocesses; it only reads local files. See [Privacy](#privacy). |
 
 <p align="center">
-  <img src="docs/popup-attention.png" alt="Attention popup" width="250">
-  <img src="docs/popup-finished.png" alt="Your-turn popup" width="250">
-  <img src="docs/settings.png" alt="Settings window" width="250">
+  <img src="docs/popup-attention.png" alt="Attention popup" width="250" valign="top">
+  <img src="docs/popup-finished.png" alt="Your-turn popup" width="250" valign="top">
+  <img src="docs/settings.png" alt="Settings window" width="250" valign="top">
 </p>
 
 ## Quick start
@@ -148,8 +148,8 @@ Right-click the strip, **Settings**, tick **Start with Windows**.
 | Action | Result |
 |---|---|
 | **Click** the strip | Open or close the full card. |
-| **Drag** the strip sideways | Move it along the taskbar. The position is saved. |
-| **Right-click** the strip | Settings, Refresh, Exit. |
+| **Drag** the strip sideways | Move it along the taskbar. The position is saved. Does nothing while **Lock position** is on. |
+| **Right-click** the strip | Settings, Refresh, Lock position, Exit. |
 | **Hover** | Tooltip with both limits, their resets, and what each waiting session is waiting for. |
 | Click a popup | Dismiss it. It also disappears by itself, or as soon as you answer. |
 
@@ -165,6 +165,7 @@ Every change applies and is saved at once.
 | **Popup when Claude finishes** | Off by default. Fires at the end of **every** turn, including a plain-text question. |
 | **Stays for** | How long each popup stays, or until you click it. |
 | **Start with Windows** | Adds or removes the startup entry. |
+| **Lock position** | Stops the strip from being dragged by accident. Same option as in the right-click menu: change one and the other follows. |
 | **Move strips back to the left** | Puts each strip at the left edge of its monitor. |
 
 ### Command-line flags
